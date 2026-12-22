@@ -9,7 +9,6 @@ import {
   GENERATED_HEADER_PREFIX,
   renderSurface,
   type DeclarationCounts,
-  type PackageManifest,
   type RenderedDeclaration,
   type RenderWarning,
   type TypegenTypeMapping,
@@ -85,7 +84,9 @@ export async function generateTypes({
   const resolvedOutputPath =
     outputPath ?? path.resolve(packageDir, config.output ?? DEFAULT_OUTPUT_PATH);
   const { exports: surface, stats } = await scanPackage(packageDir, { binaryPath: scannerPath });
-  const rendered = renderSurface(surface, await readManifest(packageDir), { types: config.types });
+  const rendered = renderSurface(surface, {
+    types: config.types,
+  });
   const existing = await readExisting(resolvedOutputPath);
   const { source, warnings } =
     existing.kind === 'owned'
@@ -134,24 +135,6 @@ async function settle(
   await fs.promises.mkdir(path.dirname(outputPath), { recursive: true });
   await fs.promises.writeFile(outputPath, source);
   return { kind: 'written', outputPath };
-}
-
-/** Reads the name of the package from its `package.json`. Throws when the file is not valid JSON. */
-async function readManifest(packageDir: string): Promise<PackageManifest> {
-  const manifestPath = path.join(packageDir, 'package.json');
-  try {
-    const name: unknown = JSON.parse(await fs.promises.readFile(manifestPath, 'utf8'))?.name;
-    return { path: manifestPath, name: typeof name === 'string' && name.trim() ? name : null };
-  } catch (error) {
-    if ((error as NodeJS.ErrnoException).code === 'ENOENT') {
-      return { path: manifestPath, name: null };
-    }
-    throw new Error(
-      `Could not read the name of the package from ${manifestPath}: ${(error as Error).message}. ` +
-        'Fix the file, so the generated file can export the native package under that name.',
-      { cause: error }
-    );
-  }
 }
 
 type ExistingFile =

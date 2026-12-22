@@ -168,7 +168,7 @@ describe(generateTypes, () => {
     expect(source).toContain('readonly status: unknown;');
   });
 
-  it('exports the native package under the name in package.json', async () => {
+  it('emits NativePackage without a default export and does not read package.json', async () => {
     const scan = {
       ...sampleScan,
       exports: {
@@ -179,52 +179,15 @@ describe(generateTypes, () => {
     const scannerPath = writeFakeScanner({ stdout: JSON.stringify(scan) });
     const packageDir = path.join(tmpDir, 'pkg');
     const outputPath = path.join(packageDir, 'src', 'native.generated.ts');
-    fs.mkdirSync(packageDir);
-    fs.writeFileSync(path.join(packageDir, 'package.json'), JSON.stringify({ name: 'expo-demo' }));
-
-    await generateTypes({ packageDir, outputPath, scannerPath });
-
-    expect(fs.readFileSync(outputPath, 'utf8')).toContain(
-      "export default requireOptionalNative<NativePackage>('expo-demo');"
-    );
-  });
-
-  it.each([
-    ['is null', 'null'],
-    ['has a name of only spaces', JSON.stringify({ name: ' ' })],
-  ])('skips the default export when package.json %s', async (_, manifest) => {
-    const scan = {
-      ...sampleScan,
-      exports: {
-        ...sampleScan.exports,
-        modules: [{ ...sampleScan.exports.modules[0], accessLevel: 'public' }],
-      },
-    };
-    const scannerPath = writeFakeScanner({ stdout: JSON.stringify(scan) });
-    const packageDir = path.join(tmpDir, 'pkg');
-    const outputPath = path.join(packageDir, 'src', 'native.generated.ts');
-    fs.mkdirSync(packageDir);
-    fs.writeFileSync(path.join(packageDir, 'package.json'), manifest);
-
-    const result = await generateTypes({ packageDir, outputPath, scannerPath });
-
-    expect(fs.readFileSync(outputPath, 'utf8')).not.toContain('export default');
-    expect(result.warnings).toContainEqual(
-      expect.objectContaining({ file: path.join(packageDir, 'package.json'), location: 'name' })
-    );
-  });
-
-  it('explains a package.json that is not valid JSON', async () => {
-    const scannerPath = writeFakeScanner({ stdout: JSON.stringify(sampleScan) });
-    const packageDir = path.join(tmpDir, 'pkg');
     fs.mkdirSync(packageDir);
     fs.writeFileSync(path.join(packageDir, 'package.json'), '{ "name": ');
 
-    await expect(
-      generateTypes({ packageDir, outputPath: path.join(packageDir, 'out.ts'), scannerPath })
-    ).rejects.toThrow(
-      `Could not read the name of the package from ${path.join(packageDir, 'package.json')}:`
-    );
+    const result = await generateTypes({ packageDir, outputPath, scannerPath });
+
+    const source = fs.readFileSync(outputPath, 'utf8');
+    expect(source).toContain('export type NativePackage = {');
+    expect(source).not.toContain('export default');
+    expect(result.warnings).not.toContainEqual(expect.objectContaining({ location: 'name' }));
   });
 
   it('counts the declarations it rendered, not the ones it skipped', async () => {

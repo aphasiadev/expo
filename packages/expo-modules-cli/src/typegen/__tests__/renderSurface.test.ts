@@ -8,7 +8,7 @@ import type {
   TypeNode,
 } from 'expo-modules-macros';
 
-import { renderSurface, type PackageManifest, type RenderSurfaceOptions } from '../renderSurface';
+import { renderSurface, type RenderSurfaceOptions } from '../renderSurface';
 
 /** A type with the `platforms` of every declaration and member left out. */
 type WithoutPlatforms<T> = T extends (infer Element)[]
@@ -22,14 +22,8 @@ type SurfaceFixture = WithoutPlatforms<ExportedSurface>;
 
 const IOS: ExportedAvailability = { platforms: [{ name: 'iOS' }] };
 
-/** The `package.json` of the package that the fixtures come from. */
-const MANIFEST: PackageManifest = {
-  path: '/repo/packages/expo-video/package.json',
-  name: 'expo-video',
-};
-
 /** Renders the fixture with every declaration and member built for iOS. */
-function render(fixture: SurfaceFixture, manifest = MANIFEST, options?: RenderSurfaceOptions) {
+function render(fixture: SurfaceFixture, options?: RenderSurfaceOptions) {
   const fn = (f: WithoutPlatforms<ExportedFunction>): ExportedFunction => ({ ...f, ...IOS });
   const property = (p: WithoutPlatforms<ExportedProperty>): ExportedProperty => ({ ...p, ...IOS });
   const event = (e: WithoutPlatforms<ExportedEvent>): ExportedEvent => ({ ...e, ...IOS });
@@ -76,7 +70,6 @@ function render(fixture: SurfaceFixture, manifest = MANIFEST, options?: RenderSu
         properties: v.properties.map(property),
       })),
     },
-    manifest,
     options
   );
 }
@@ -2051,7 +2044,7 @@ export type CardView = React.ComponentType<CardViewProps>;
       });
       expect(result.source).toContain('export type NativePackage = {};');
       expect(result.source).not.toContain('Video: Video;');
-      expect(result.source).not.toContain('requireOptionalNative');
+      expect(result.source).not.toContain('requireNative');
       expect(result.warnings).toEqual([
         {
           kind: 'skipped',
@@ -2063,48 +2056,29 @@ export type CardView = React.ComponentType<CardViewProps>;
       ]);
     });
 
-    it('is the default export of the file, from requireOptionalNative with the name of the package', () => {
+    it('emits only type imports and does not default-export the native package', () => {
       const result = render({ ...emptySurface, modules: [module('Video', 'public')] });
       expect(result.warnings).toEqual([]);
-      expect(result.source).toContain(
-        "import { requireOptionalNative, type NativeModule } from 'expo';\n"
-      );
-      expect(result.source).toMatch(
-        /\nexport type NativePackage = {\n  Video: Video;\n};\n\nexport default requireOptionalNative<NativePackage>\('expo-video'\);\n$/
-      );
-    });
-
-    it('is not exported, with a warning, when the package has no name', () => {
-      const manifest = { path: '/pkg/package.json', name: null };
-      const result = render({ ...emptySurface, modules: [module('Video', 'public')] }, manifest);
-      expect(result.source).toContain('export type NativePackage = {');
+      expect(result.source).toContain("import type { NativeModule } from 'expo';\n");
+      expect(result.source).toMatch(/\nexport type NativePackage = {\n  Video: Video;\n};\n$/);
+      expect(result.source).not.toContain('export default');
+      expect(result.source).not.toContain('requireNative');
       expect(result.source).not.toContain('requireOptionalNative');
-      expect(result.warnings).toEqual([
-        {
-          kind: 'skipped',
-          file: '/pkg/package.json',
-          location: 'name',
-          message:
-            'the package has no name, so the file does not export its native package. Add the npm name of the package',
-        },
-      ]);
     });
 
-    it('takes the name of the requireOptionalNative import from the declarations', () => {
+    it('does not reserve requireNative or requireOptionalNative', () => {
       const result = render({
         ...emptySurface,
-        modules: [module('Video', 'public'), module('requireOptionalNative', 'public')],
+        modules: [
+          module('Video', 'public'),
+          module('requireNative', 'public'),
+          module('requireOptionalNative', 'public'),
+        ],
       });
-      expect(result.warnings).toEqual([
-        {
-          kind: 'skipped',
-          file: FILE,
-          location: 'requireOptionalNativeModule',
-          message:
-            "the TypeScript name 'requireOptionalNative' belongs to the function imported from 'expo', so this declaration was skipped",
-        },
-      ]);
-      expect(result.source).toContain('export default requireOptionalNative<NativePackage>');
+      expect(result.warnings).toEqual([]);
+      expect(result.source).toContain('export declare class requireNative extends');
+      expect(result.source).toContain('export declare class requireOptionalNative extends');
+      expect(result.source).not.toContain('export default');
     });
   });
 
@@ -2143,7 +2117,6 @@ export type CardView = React.ComponentType<CardViewProps>;
           { kind: 'ref', typeof: 'object', name: 'CGPoint' },
           { kind: 'ref', typeof: 'object', name: 'UIColor' }
         ),
-        MANIFEST,
         {
           types: {
             CGPoint: '{ x: number; y: number }',
@@ -2154,9 +2127,7 @@ export type CardView = React.ComponentType<CardViewProps>;
 
       expect(result.warnings).toEqual([]);
       expect(result.source).toContain('run(input: { x: number; y: number }): string | number;');
-      expect(result.source).toContain(
-        "import { requireOptionalNative, type NativeModule } from 'expo';\n"
-      );
+      expect(result.source).toContain("import type { NativeModule } from 'expo';\n");
     });
 
     it('imports external types and defaults the imported name from the Swift key', () => {
@@ -2165,7 +2136,6 @@ export type CardView = React.ComponentType<CardViewProps>;
           { kind: 'ref', typeof: 'object', name: 'ExpoImage.ImageRef' },
           { kind: 'ref', typeof: 'object', name: 'UIImage' }
         ),
-        MANIFEST,
         {
           types: {
             'ExpoImage.ImageRef': { from: 'expo-image' },
@@ -2202,7 +2172,6 @@ export type CardView = React.ComponentType<CardViewProps>;
             },
           ],
         },
-        MANIFEST,
         {
           types: {
             Color: { from: 'react-native', name: 'ColorValue' },
@@ -2213,7 +2182,7 @@ export type CardView = React.ComponentType<CardViewProps>;
 
       expect(result.warnings).toEqual([]);
       expect(result.source).toContain(
-        "import { requireOptionalNative, type EventSubscription, type NativeModule } from 'expo';\n"
+        "import type { EventSubscription, NativeModule } from 'expo';\n"
       );
       expect(result.source).toContain(
         "import type { ColorValue, HostInstance, ViewProps } from 'react-native';\n"
@@ -2231,7 +2200,6 @@ export type CardView = React.ComponentType<CardViewProps>;
           },
           { kind: 'unknown', text: 'any Sendable' }
         ),
-        MANIFEST,
         {
           types: {
             'SharedRef<UIImage>': { from: 'expo-image', name: 'ImageRef' },
@@ -2260,7 +2228,6 @@ export type CardView = React.ComponentType<CardViewProps>;
             },
           ],
         },
-        MANIFEST,
         {
           types: {
             ExternalOptions: { from: 'other-pkg', name: 'Options', as: 'ExternalOptions' },
@@ -2291,7 +2258,6 @@ export type CardView = React.ComponentType<CardViewProps>;
             },
           ],
         },
-        MANIFEST,
         {
           types: {
             Options: 'string',
@@ -2315,7 +2281,6 @@ export type CardView = React.ComponentType<CardViewProps>;
             native: { kind: 'ref', typeof: 'object', name: 'UIImage' },
           }
         ),
-        MANIFEST,
         {
           types: {
             UIImage: { from: 'expo-image', name: 'ImageRef' },
@@ -2341,7 +2306,6 @@ export type CardView = React.ComponentType<CardViewProps>;
             },
           ],
         },
-        MANIFEST,
         {
           types: {
             ExternalOptions: { from: 'other-pkg', name: 'Options' },
@@ -2368,7 +2332,6 @@ export type CardView = React.ComponentType<CardViewProps>;
           { kind: 'ref', typeof: 'object', name: 'First' },
           { kind: 'ref', typeof: 'object', name: 'Second' }
         ),
-        MANIFEST,
         {
           types: {
             First: { from: 'pkg-a', name: 'Item' },
@@ -2394,7 +2357,6 @@ export type CardView = React.ComponentType<CardViewProps>;
     it('warns and falls back to unknown when a custom import conflicts with a built-in import', () => {
       const result = render(
         moduleWithMethod({ kind: 'ref', typeof: 'object', name: 'OtherModule' }),
-        MANIFEST,
         {
           types: {
             OtherModule: { from: 'other-pkg', name: 'NativeModule' },

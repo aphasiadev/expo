@@ -31,17 +31,6 @@ export type RenderWarning = {
   message: string;
 };
 
-/** The `package.json` of the scanned package. */
-export type PackageManifest = {
-  /** Absolute path of the file. */
-  path: string;
-  /**
-   * The `name` field: the key of the package in `expo.packages`. `null` when the file or the field
-   * is missing.
-   */
-  name: string | null;
-};
-
 export type TypegenTypeImport = {
   /** Module specifier to import the type from, such as `'expo-image'` or `'./types'`. */
   from: string;
@@ -198,13 +187,6 @@ const NATIVE_SYNTHETIC_EVENT = { name: 'NativeSyntheticEvent', from: 'react-nati
 /** The name of the type of the object that `requireNative` returns for the package. */
 const PACKAGE_TYPE_NAME = 'NativePackage';
 
-/**
- * The function that returns the native package, which is the default export of the file. It returns
- * `null` on the platforms where the package has no native package, so importing the file doesn't
- * throw there.
- */
-const REQUIRE_OPTIONAL_NATIVE = { name: 'requireOptionalNative', from: EXPO_PACKAGE };
-
 /** The types that the declarations of views import, so a scanned declaration can't take their names. */
 const VIEW_IMPORTS = [VIEW_PROPS_BASE, HOST_INSTANCE, NATIVE_SYNTHETIC_EVENT];
 
@@ -212,12 +194,11 @@ const VIEW_IMPORTS = [VIEW_PROPS_BASE, HOST_INSTANCE, NATIVE_SYNTHETIC_EVENT];
  * Renders a scanned surface as one TypeScript file: enums first, then records, unions, shared
  * objects, `@JSClass` classes, modules, and views, so every declaration precedes the ones that
  * reference it. References to types the `expo` and `react-native` packages provide become type-only
- * imports. The file ends with the type of the native package and, when `manifest` has a name, the
- * default export of the package from `requireOptionalNative`.
+ * imports. The file ends with `NativePackage`, the type of the object that `requireNative` returns
+ * for the package.
  */
 export function renderSurface(
   scanned: ExportedSurface,
-  manifest: PackageManifest,
   options: RenderSurfaceOptions = {}
 ): RenderedSurface {
   const surface = withoutBackticks(scanned);
@@ -237,12 +218,6 @@ export function renderSurface(
     if (BASE_CLASS_NAMES.has(name)) {
       return (
         `the TypeScript name '${name}' belongs to the base class imported from '${EXPO_PACKAGE}', ` +
-        'so this declaration was skipped'
-      );
-    }
-    if (name === REQUIRE_OPTIONAL_NATIVE.name) {
-      return (
-        `the TypeScript name '${name}' belongs to the function imported from '${EXPO_PACKAGE}', ` +
         'so this declaration was skipped'
       );
     }
@@ -320,8 +295,6 @@ export function renderSurface(
     names.add(specifier);
     imports.set(from, names);
   };
-  // Module specifier -> value names to import from it.
-  const valueImports = new Map<string, Set<string>>();
   const customTypes = options.types ?? {};
   const resolveCustomType = (
     swiftName: string,
@@ -346,15 +319,6 @@ export function renderSurface(
         'unknown',
         `mapped type '${swiftName}' aliases '${exported}' as '${local}', which is not a valid ` +
           'TypeScript identifier, rendered as unknown'
-      );
-      return 'unknown';
-    }
-    if (local === REQUIRE_OPTIONAL_NATIVE.name) {
-      warn(
-        'unknown',
-        `mapped type '${swiftName}' imports '${local}' from '${mapping.from}', which conflicts ` +
-          `with '${REQUIRE_OPTIONAL_NATIVE.name}' imported from '${REQUIRE_OPTIONAL_NATIVE.from}'; ` +
-          'set "as" in typegen.types to alias it, rendered as unknown'
       );
       return 'unknown';
     }
@@ -500,21 +464,6 @@ export function renderSurface(
   const packageType = renderPackage(modules, sharedObjects, views);
   if (packageType && claimTypeName(PACKAGE_TYPE_NAME)) {
     declarations.push(packageType);
-    if (manifest.name) {
-      valueImports.set(REQUIRE_OPTIONAL_NATIVE.from, new Set([REQUIRE_OPTIONAL_NATIVE.name]));
-      declarations.push(
-        `export default ${REQUIRE_OPTIONAL_NATIVE.name}<${PACKAGE_TYPE_NAME}>(${stringLiteral(manifest.name)});\n`
-      );
-    } else {
-      warnings.push({
-        kind: 'skipped',
-        file: manifest.path,
-        location: 'name',
-        message:
-          'the package has no name, so the file does not export its native package. Add the npm ' +
-          'name of the package',
-      });
-    }
   } else if (packageType) {
     const owner = rendered.find((declaration) => declaration.name === PACKAGE_TYPE_NAME);
     warnings.push({
@@ -527,17 +476,12 @@ export function renderSurface(
   if (declarations.length === 0) {
     return { source: null, warnings, counts, declarations: rendered };
   }
-  const importBlock = [...new Set([...imports.keys(), ...valueImports.keys()])]
-    .sort((a, b) => a.localeCompare(b))
-    .map((from) => {
-      const values = [...(valueImports.get(from) ?? [])].sort();
-      const types = [...(imports.get(from) ?? [])].sort();
-      if (values.length === 0) {
-        return `import type { ${types.join(', ')} } from ${stringLiteral(from)};\n`;
-      }
-      const names = [...values, ...types.map((name) => `type ${name}`)];
-      return `import { ${names.join(', ')} } from ${stringLiteral(from)};\n`;
-    })
+  const importBlock = [...imports.entries()]
+    .sort(([a], [b]) => a.localeCompare(b))
+    .map(
+      ([from, names]) =>
+        `import type { ${[...names].sort().join(', ')} } from ${stringLiteral(from)};\n`
+    )
     .join('');
   const sections = importBlock ? [HEADER, importBlock, ...declarations] : [HEADER, ...declarations];
   return { source: sections.join('\n'), warnings, counts, declarations: rendered };
