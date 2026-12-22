@@ -45,7 +45,7 @@ export function renderType(node: TypeNode, ctx: RenderContext): string {
     case 'optional': {
       // `| null` would otherwise bind to a closure's result type instead of the closure itself.
       const wrapped = renderType(node.wrapped, ctx);
-      return `${node.wrapped.kind === 'function' ? `(${wrapped})` : wrapped} | null`;
+      return `${node.wrapped.kind === 'function' || hasTopLevelOperator(wrapped, [' => ']) ? `(${wrapped})` : wrapped} | null`;
     }
     case 'array': {
       const element = renderType(node.element, ctx);
@@ -74,12 +74,35 @@ export function renderType(node: TypeNode, ctx: RenderContext): string {
       ctx.warn('unknown', `unresolved type '${node.name}' rendered as unknown`);
       return 'unknown';
     }
-    case 'sharedRef':
+    case 'sharedRef': {
+      const key = sharedRefKey(node.native);
+      const resolved = (key ? ctx.resolveRef(key) : undefined) ?? ctx.resolveRef('SharedRef');
+      if (resolved) {
+        return resolved;
+      }
       ctx.warn('unknown', "unsupported type 'SharedRef' rendered as unknown");
       return 'unknown';
-    case 'unknown':
+    }
+    case 'unknown': {
+      const resolved = ctx.resolveRef(node.text);
+      if (resolved) {
+        return resolved;
+      }
       ctx.warn('unknown', `unmodeled Swift type '${node.text}' rendered as unknown`);
       return 'unknown';
+    }
+  }
+}
+
+function sharedRefKey(native: TypeNode): string | null {
+  switch (native.kind) {
+    case 'ref':
+    case 'primitive':
+      return `SharedRef<${native.name}>`;
+    case 'unknown':
+      return `SharedRef<${native.text}>`;
+    default:
+      return null;
   }
 }
 
@@ -99,7 +122,26 @@ export function renderReturnType(
   return result;
 }
 
-/** A union or closure type needs parentheses before an array suffix. */
+/** A union, intersection, or closure type needs parentheses before an array suffix. */
 function isCompound(rendered: string): boolean {
-  return rendered.includes(' | ') || rendered.includes(' => ');
+  return hasTopLevelOperator(rendered, [' | ', ' & ', ' => ']);
+}
+
+/** Whether `rendered` contains any of `operators` outside nested brackets, braces, or parentheses. */
+function hasTopLevelOperator(rendered: string, operators: readonly string[]): boolean {
+  let depth = 0;
+  for (let i = 0; i < rendered.length; i++) {
+    const ch = rendered[i];
+    if (ch === '(' || ch === '{' || ch === '[' || ch === '<') {
+      depth++;
+    } else if (ch === ')' || ch === '}' || ch === ']' || ch === '>') {
+      if (ch === '>' && rendered[i - 1] === '=') {
+        continue;
+      }
+      depth = Math.max(0, depth - 1);
+    } else if (depth === 0 && operators.some((operator) => rendered.startsWith(operator, i))) {
+      return true;
+    }
+  }
+  return false;
 }

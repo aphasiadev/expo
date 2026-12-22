@@ -195,9 +195,55 @@ describe(renderType, () => {
     expect(warnings).toEqual(["unsupported type 'SharedRef' rendered as unknown"]);
   });
 
+  it('resolves a shared ref through resolveRef by its native type or generic SharedRef key', () => {
+    const native: TypeNode = { kind: 'ref', typeof: 'object', name: 'UIImage' };
+    const node: TypeNode = { kind: 'sharedRef', typeof: 'object', native };
+
+    const specific = makeContext({ 'SharedRef<UIImage>': 'ImageRef', SharedRef: 'GenericRef' });
+    expect(renderType(node, specific.ctx)).toBe('ImageRef');
+    expect(specific.warnings).toEqual([]);
+
+    const generic = makeContext({ SharedRef: 'GenericRef' });
+    expect(renderType(node, generic.ctx)).toBe('GenericRef');
+    expect(generic.warnings).toEqual([]);
+  });
+
   it('renders an unmodeled type as unknown and warns', () => {
     const { ctx, warnings } = makeContext();
     expect(renderType({ kind: 'unknown', text: '(Int, Int)' }, ctx)).toBe('unknown');
     expect(warnings).toEqual(["unmodeled Swift type '(Int, Int)' rendered as unknown"]);
+  });
+
+  it('resolves an unmodeled type through resolveRef by its source text', () => {
+    const { ctx, warnings } = makeContext({ 'any Sendable': 'unknown' });
+    expect(renderType({ kind: 'unknown', text: 'any Sendable' }, ctx)).toBe('unknown');
+    expect(warnings).toEqual([]);
+  });
+
+  it('parenthesizes mapped intersection types in arrays and mapped closures in optionals', () => {
+    const { ctx } = makeContext({
+      Combined: 'A & B',
+      Callback: '(value: number) => void',
+    });
+    expect(
+      renderType(
+        {
+          kind: 'array',
+          typeof: 'object',
+          element: { kind: 'ref', typeof: 'object', name: 'Combined' },
+        },
+        ctx
+      )
+    ).toBe('(A & B)[]');
+    expect(
+      renderType(
+        {
+          kind: 'optional',
+          typeof: 'object',
+          wrapped: { kind: 'ref', typeof: 'object', name: 'Callback' },
+        },
+        ctx
+      )
+    ).toBe('((value: number) => void) | null');
   });
 });

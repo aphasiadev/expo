@@ -8,7 +8,7 @@ import type {
   TypeNode,
 } from 'expo-modules-macros';
 
-import { renderSurface, type PackageManifest } from '../renderSurface';
+import { renderSurface, type PackageManifest, type RenderSurfaceOptions } from '../renderSurface';
 
 /** A type with the `platforms` of every declaration and member left out. */
 type WithoutPlatforms<T> = T extends (infer Element)[]
@@ -29,7 +29,7 @@ const MANIFEST: PackageManifest = {
 };
 
 /** Renders the fixture with every declaration and member built for iOS. */
-function render(fixture: SurfaceFixture, manifest = MANIFEST) {
+function render(fixture: SurfaceFixture, manifest = MANIFEST, options?: RenderSurfaceOptions) {
   const fn = (f: WithoutPlatforms<ExportedFunction>): ExportedFunction => ({ ...f, ...IOS });
   const property = (p: WithoutPlatforms<ExportedProperty>): ExportedProperty => ({ ...p, ...IOS });
   const event = (e: WithoutPlatforms<ExportedEvent>): ExportedEvent => ({ ...e, ...IOS });
@@ -76,7 +76,8 @@ function render(fixture: SurfaceFixture, manifest = MANIFEST) {
         properties: v.properties.map(property),
       })),
     },
-    manifest
+    manifest,
+    options
   );
 }
 
@@ -2104,6 +2105,314 @@ export type CardView = React.ComponentType<CardViewProps>;
         },
       ]);
       expect(result.source).toContain('export default requireOptionalNative<NativePackage>');
+    });
+  });
+
+  describe('custom type mappings', () => {
+    function moduleWithMethod(paramType: TypeNode, returnType?: TypeNode): SurfaceFixture {
+      return {
+        ...emptySurface,
+        modules: [
+          {
+            name: 'DemoModule',
+            jsName: 'Demo',
+            accessLevel: 'public',
+            file: FILE,
+            events: [],
+            classes: [],
+            properties: [],
+            functions: [
+              {
+                name: 'run',
+                jsName: 'run',
+                parameters: [{ label: 'input', name: 'input', type: paramType, optional: false }],
+                returns: returnType,
+                async: false,
+                throws: false,
+                static: false,
+              },
+            ],
+          },
+        ],
+      };
+    }
+
+    it('renders unresolved refs with inline TypeScript types without warnings or imports', () => {
+      const result = render(
+        moduleWithMethod(
+          { kind: 'ref', typeof: 'object', name: 'CGPoint' },
+          { kind: 'ref', typeof: 'object', name: 'UIColor' }
+        ),
+        MANIFEST,
+        {
+          types: {
+            CGPoint: '{ x: number; y: number }',
+            UIColor: 'string | number',
+          },
+        }
+      );
+
+      expect(result.warnings).toEqual([]);
+      expect(result.source).toContain('run(input: { x: number; y: number }): string | number;');
+      expect(result.source).toContain(
+        "import { requireOptionalNative, type NativeModule } from 'expo';\n"
+      );
+    });
+
+    it('imports external types and defaults the imported name from the Swift key', () => {
+      const result = render(
+        moduleWithMethod(
+          { kind: 'ref', typeof: 'object', name: 'ExpoImage.ImageRef' },
+          { kind: 'ref', typeof: 'object', name: 'UIImage' }
+        ),
+        MANIFEST,
+        {
+          types: {
+            'ExpoImage.ImageRef': { from: 'expo-image' },
+            UIImage: { from: 'expo-image', name: 'ImageSource' },
+            Unused: { from: 'unused-pkg', name: 'UnusedType' },
+          },
+        }
+      );
+
+      expect(result.warnings).toEqual([]);
+      expect(result.source).toContain("import type { ImageRef, ImageSource } from 'expo-image';\n");
+      expect(result.source).not.toContain('unused-pkg');
+      expect(result.source).toContain('run(input: ImageRef): ImageSource;');
+    });
+
+    it('merges imported custom types into existing expo and react-native imports', () => {
+      const result = render(
+        {
+          ...moduleWithMethod(
+            { kind: 'ref', typeof: 'object', name: 'Color' },
+            { kind: 'ref', typeof: 'object', name: 'CustomCore' }
+          ),
+          views: [
+            {
+              name: 'CardView',
+              jsName: 'CardView',
+              propsType: 'CardProps',
+              accessLevel: 'public',
+              file: FILE,
+              props: [],
+              events: [],
+              functions: [],
+              properties: [],
+            },
+          ],
+        },
+        MANIFEST,
+        {
+          types: {
+            Color: { from: 'react-native', name: 'ColorValue' },
+            CustomCore: { from: 'expo', name: 'EventSubscription' },
+          },
+        }
+      );
+
+      expect(result.warnings).toEqual([]);
+      expect(result.source).toContain(
+        "import { requireOptionalNative, type EventSubscription, type NativeModule } from 'expo';\n"
+      );
+      expect(result.source).toContain(
+        "import type { ColorValue, HostInstance, ViewProps } from 'react-native';\n"
+      );
+      expect(result.source).toContain('run(input: ColorValue): EventSubscription;');
+    });
+
+    it('maps SharedRef<T> and unmodeled Swift types', () => {
+      const result = render(
+        moduleWithMethod(
+          {
+            kind: 'sharedRef',
+            typeof: 'object',
+            native: { kind: 'ref', typeof: 'object', name: 'UIImage' },
+          },
+          { kind: 'unknown', text: 'any Sendable' }
+        ),
+        MANIFEST,
+        {
+          types: {
+            'SharedRef<UIImage>': { from: 'expo-image', name: 'ImageRef' },
+            'any Sendable': 'Record<string, unknown>',
+          },
+        }
+      );
+
+      expect(result.warnings).toEqual([]);
+      expect(result.source).toContain("import type { ImageRef } from 'expo-image';\n");
+      expect(result.source).toContain('run(input: ImageRef): Record<string, unknown>;');
+    });
+
+    it('supports aliasing imported types with "as" and omits redundant aliases', () => {
+      const result = render(
+        {
+          ...moduleWithMethod(
+            { kind: 'ref', typeof: 'object', name: 'ExternalOptions' },
+            { kind: 'ref', typeof: 'object', name: 'Asset' }
+          ),
+          records: [
+            {
+              name: 'Options',
+              file: FILE,
+              properties: [{ name: 'flag', type: Bool, optional: false, required: true }],
+            },
+          ],
+        },
+        MANIFEST,
+        {
+          types: {
+            ExternalOptions: { from: 'other-pkg', name: 'Options', as: 'ExternalOptions' },
+            Asset: { from: 'other-pkg', name: 'Asset', as: 'Asset' },
+          },
+        }
+      );
+
+      expect(result.warnings).toEqual([]);
+      expect(result.source).toContain(
+        "import type { Asset, Options as ExternalOptions } from 'other-pkg';\n"
+      );
+      expect(result.source).toContain('run(input: ExternalOptions): Asset;');
+    });
+
+    it('prefers local scanned declarations over custom mappings, and custom mappings over core types', () => {
+      const result = render(
+        {
+          ...moduleWithMethod(
+            { kind: 'ref', typeof: 'object', name: 'Options', refKind: 'record' },
+            { kind: 'ref', typeof: 'object', name: 'TypedArray' }
+          ),
+          records: [
+            {
+              name: 'Options',
+              file: FILE,
+              properties: [{ name: 'flag', type: Bool, optional: false, required: true }],
+            },
+          ],
+        },
+        MANIFEST,
+        {
+          types: {
+            Options: 'string',
+            TypedArray: 'Uint8Array',
+          },
+        }
+      );
+
+      expect(result.warnings).toEqual([]);
+      expect(result.source).toContain('run(input: Options): Uint8Array;');
+      expect(result.source).not.toContain('TypedArray');
+    });
+
+    it('deduplicates identical imports referenced by multiple Swift types', () => {
+      const result = render(
+        moduleWithMethod(
+          { kind: 'ref', typeof: 'object', name: 'UIImage' },
+          {
+            kind: 'sharedRef',
+            typeof: 'object',
+            native: { kind: 'ref', typeof: 'object', name: 'UIImage' },
+          }
+        ),
+        MANIFEST,
+        {
+          types: {
+            UIImage: { from: 'expo-image', name: 'ImageRef' },
+            'SharedRef<UIImage>': { from: 'expo-image', name: 'ImageRef' },
+          },
+        }
+      );
+
+      expect(result.warnings).toEqual([]);
+      expect(result.source).toContain("import type { ImageRef } from 'expo-image';\n");
+      expect(result.source).toContain('run(input: ImageRef): ImageRef;');
+    });
+
+    it('warns and falls back to unknown when a custom import conflicts with a local declaration', () => {
+      const result = render(
+        {
+          ...moduleWithMethod({ kind: 'ref', typeof: 'object', name: 'ExternalOptions' }),
+          records: [
+            {
+              name: 'Options',
+              file: FILE,
+              properties: [{ name: 'flag', type: Bool, optional: false, required: true }],
+            },
+          ],
+        },
+        MANIFEST,
+        {
+          types: {
+            ExternalOptions: { from: 'other-pkg', name: 'Options' },
+          },
+        }
+      );
+
+      expect(result.source).toContain('run(input: unknown): void;');
+      expect(result.source).not.toContain('other-pkg');
+      expect(result.warnings).toEqual([
+        {
+          kind: 'unknown',
+          file: FILE,
+          location: 'DemoModule.run(input)',
+          message:
+            "mapped type 'ExternalOptions' imports 'Options' from 'other-pkg', which conflicts with a declaration in this file; set \"as\" in typegen.types to alias it, rendered as unknown",
+        },
+      ]);
+    });
+
+    it('warns and falls back to unknown when two custom imports bind the same local name from different modules', () => {
+      const result = render(
+        moduleWithMethod(
+          { kind: 'ref', typeof: 'object', name: 'First' },
+          { kind: 'ref', typeof: 'object', name: 'Second' }
+        ),
+        MANIFEST,
+        {
+          types: {
+            First: { from: 'pkg-a', name: 'Item' },
+            Second: { from: 'pkg-b', name: 'Item' },
+          },
+        }
+      );
+
+      expect(result.source).toContain("import type { Item } from 'pkg-a';\n");
+      expect(result.source).not.toContain('pkg-b');
+      expect(result.source).toContain('run(input: Item): unknown;');
+      expect(result.warnings).toEqual([
+        {
+          kind: 'unknown',
+          file: FILE,
+          location: 'DemoModule.run()',
+          message:
+            "mapped type 'Second' imports 'Item' from 'pkg-b', which conflicts with 'Item' imported from 'pkg-a'; set \"as\" in typegen.types to alias it, rendered as unknown",
+        },
+      ]);
+    });
+
+    it('warns and falls back to unknown when a custom import conflicts with a built-in import', () => {
+      const result = render(
+        moduleWithMethod({ kind: 'ref', typeof: 'object', name: 'OtherModule' }),
+        MANIFEST,
+        {
+          types: {
+            OtherModule: { from: 'other-pkg', name: 'NativeModule' },
+          },
+        }
+      );
+
+      expect(result.source).toContain('run(input: unknown): void;');
+      expect(result.source).not.toContain('other-pkg');
+      expect(result.warnings).toEqual([
+        {
+          kind: 'unknown',
+          file: FILE,
+          location: 'DemoModule.run(input)',
+          message:
+            "mapped type 'OtherModule' imports 'NativeModule' from 'other-pkg', which conflicts with 'NativeModule' imported from 'expo'; set \"as\" in typegen.types to alias it, rendered as unknown",
+        },
+      ]);
     });
   });
 });

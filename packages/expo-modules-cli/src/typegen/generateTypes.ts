@@ -4,6 +4,7 @@ import path from 'path';
 
 import { scanPackage } from '../scanner/scan';
 import { preserveDocComments, type DocCommentWarning } from './docComments';
+import { isIdentifier } from './identifiers';
 import {
   GENERATED_HEADER_PREFIX,
   renderSurface,
@@ -11,6 +12,7 @@ import {
   type PackageManifest,
   type RenderedDeclaration,
   type RenderWarning,
+  type TypegenTypeMapping,
 } from './renderSurface';
 
 /** Default path of the generated TypeScript file, relative to the package directory. */
@@ -21,6 +23,8 @@ const MODULE_CONFIG_FILENAME = 'expo-module.config.json';
 export type TypegenConfig = {
   /** Path to the generated TypeScript file, relative to the package directory. */
   output?: string;
+  /** Custom TypeScript type mappings for native types, keyed by their Swift spelling. */
+  types?: Record<string, TypegenTypeMapping>;
 };
 
 export type GenerateTypesOptions = {
@@ -77,9 +81,11 @@ export async function generateTypes({
   scannerPath,
   check = false,
 }: GenerateTypesOptions): Promise<GenerateTypesResult> {
-  const resolvedOutputPath = outputPath ?? (await resolveOutputPath(packageDir));
+  const config = await readTypegenConfig(packageDir);
+  const resolvedOutputPath =
+    outputPath ?? path.resolve(packageDir, config.output ?? DEFAULT_OUTPUT_PATH);
   const { exports: surface, stats } = await scanPackage(packageDir, { binaryPath: scannerPath });
-  const rendered = renderSurface(surface, await readManifest(packageDir));
+  const rendered = renderSurface(surface, await readManifest(packageDir), { types: config.types });
   const existing = await readExisting(resolvedOutputPath);
   const { source, warnings } =
     existing.kind === 'owned'
@@ -177,15 +183,6 @@ async function readExisting(outputPath: string): Promise<ExistingFile> {
 }
 
 /**
- * Resolves the output file path from `typegen.output` in `expo-module.config.json`, falling back
- * to `DEFAULT_OUTPUT_PATH`.
- */
-async function resolveOutputPath(packageDir: string): Promise<string> {
-  const config = await readTypegenConfig(packageDir);
-  return path.resolve(packageDir, config.output ?? DEFAULT_OUTPUT_PATH);
-}
-
-/**
  * Reads the `typegen` section from `expo-module.config.json` in `packageDir`. Returns an empty
  * config when the file or the section is absent. Throws when the file cannot be read, is not valid
  * JSON, or has an invalid `typegen` configuration.
@@ -201,8 +198,7 @@ async function readTypegenConfig(packageDir: string): Promise<TypegenConfig> {
       return {};
     }
     throw new Error(
-      `Could not read ${configPath} (${code ?? message}). Check that the file is readable, or ` +
-        'pass an output path with --out.',
+      `Could not read ${configPath} (${code ?? message}). Check that the file is readable.`,
       { cause: error }
     );
   }
@@ -212,15 +208,12 @@ async function readTypegenConfig(packageDir: string): Promise<TypegenConfig> {
   } catch (error) {
     throw new Error(
       `Could not read the typegen config from ${configPath}: ${(error as Error).message}. ` +
-        'Fix the file, or pass an output path with --out.',
+        'Fix the file.',
       { cause: error }
     );
   }
   if (!isPlainObject(parsed)) {
-    throw new Error(
-      `Invalid config in ${configPath}: expected a JSON object. Fix the file, or pass an ` +
-        'output path with --out.'
-    );
+    throw new Error(`Invalid config in ${configPath}: expected a JSON object. Fix the file.`);
   }
   const typegen = parsed.typegen;
   if (typegen === undefined) {
@@ -229,17 +222,90 @@ async function readTypegenConfig(packageDir: string): Promise<TypegenConfig> {
   if (!isPlainObject(typegen)) {
     throw new Error(
       `Invalid "typegen" config in ${configPath}: expected an object such as ` +
-        '{ "output": "src/native.generated.ts" }. Fix the file, or pass an output path with --out.'
+        '{ "output": "src/native.generated.ts" }. Fix the file.'
     );
   }
   const output = typegen.output;
   if (output !== undefined && (typeof output !== 'string' || !output.trim())) {
     throw new Error(
       `Invalid "typegen.output" in ${configPath}: expected a non-empty file path relative to ` +
-        'the package directory. Fix the file, or pass an output path with --out.'
+        'the package directory. Fix the file.'
     );
   }
-  return output !== undefined ? { output } : {};
+  const types =
+    typegen.types !== undefined ? parseTypesConfig(typegen.types, configPath) : undefined;
+  return {
+    ...(output !== undefined ? { output } : {}),
+    ...(types !== undefined ? { types } : {}),
+  };
+}
+
+function parseTypesConfig(raw: unknown, configPath: string): Record<string, TypegenTypeMapping> {
+  if (!isPlainObject(raw)) {
+    throw new Error(
+      `Invalid "typegen.types" config in ${configPath}: expected an object mapping native type ` +
+        'names to TypeScript types. Fix the file.'
+    );
+  }
+  const result: Record<string, TypegenTypeMapping> = {};
+  for (const [key, value] of Object.entries(raw)) {
+    if (!key.trim()) {
+      throw new Error(
+        `Invalid "typegen.types" key in ${configPath}: native type names must be non-empty ` +
+          'strings. Fix the file.'
+      );
+    }
+    if (typeof value === 'string') {
+      if (!value.trim()) {
+        throw new Error(
+          `Invalid "typegen.types.${key}" in ${configPath}: expected a non-empty TypeScript type ` +
+            'string or an object with "from". Fix the file.'
+        );
+      }
+      result[key] = value;
+      continue;
+    }
+    if (!isPlainObject(value)) {
+      throw new Error(
+        `Invalid "typegen.types.${key}" in ${configPath}: expected a TypeScript type string or ` +
+          'an object such as { "from": "expo-image", "name": "ImageRef" }. Fix the file.'
+      );
+    }
+    if (typeof value.from !== 'string' || !value.from.trim()) {
+      throw new Error(
+        `Invalid "typegen.types.${key}.from" in ${configPath}: expected a non-empty module ` +
+          'specifier. Fix the file.'
+      );
+    }
+    if (value.name !== undefined) {
+      if (typeof value.name !== 'string' || !isIdentifier(value.name)) {
+        throw new Error(
+          `Invalid "typegen.types.${key}.name" in ${configPath}: expected a valid TypeScript ` +
+            'identifier. Fix the file.'
+        );
+      }
+    } else {
+      const defaultName = key.slice(key.lastIndexOf('.') + 1);
+      if (!isIdentifier(defaultName)) {
+        throw new Error(
+          `Invalid "typegen.types.${key}" in ${configPath}: "name" is required because ` +
+            `'${defaultName}' is not a valid TypeScript identifier. Fix the file.`
+        );
+      }
+    }
+    if (value.as !== undefined && (typeof value.as !== 'string' || !isIdentifier(value.as))) {
+      throw new Error(
+        `Invalid "typegen.types.${key}.as" in ${configPath}: expected a valid TypeScript ` +
+          'identifier. Fix the file.'
+      );
+    }
+    result[key] = {
+      from: value.from,
+      ...(value.name !== undefined ? { name: value.name } : {}),
+      ...(value.as !== undefined ? { as: value.as } : {}),
+    };
+  }
+  return result;
 }
 
 function isPlainObject(value: unknown): value is Record<string, unknown> {
