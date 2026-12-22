@@ -65,7 +65,7 @@
     "depscheck": "expo-module depscheck",
     "typecheck": "tsc -b tsconfig.all.json",
     "prepack": "expo-module prepack",
-    "typegen": "expo-modules typegen --out src/app-metrics/native.types.ts"
+    "typegen": "expo-modules typegen"
   },
   "dependencies": {
     "expo-eas-client": "workspace:~",
